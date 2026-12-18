@@ -1,0 +1,27 @@
+{
+  "name": "Lantern Pass",
+  "engine_version": 1,
+  "entry_map": "pass",
+  "max_players": 16,
+  "files": [
+    "hud.json",
+    "models/archer.json",
+    "models/brute.json",
+    "models/bulwark.json",
+    "models/guard.json",
+    "models/husk.json",
+    "models/king.json",
+    "models/lantern.json",
+    "models/mage.json",
+    "models/pine.json",
+    "models/post.json",
+    "models/rock.json",
+    "models/slot_ground.json",
+    "models/slot_high.json",
+    "models/tuft.json",
+    "models/wisp.json",
+    "scripts/shared/rules.luau",
+    "scripts/server/pass.luau",
+    "scripts/client/hud.luau"
+  ]
+}
