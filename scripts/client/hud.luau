@@ -15,13 +15,13 @@ hook.Add("Draw", "Pass.hud", function()
     if not game.playing or not target or not target.Slot or target.distance > shared.REACH then return end
     local slot = target.Slot
     local y = view.height / 2 + 34
-    draw.rect(cx - 190, y, 380, 58, ink)
+    draw.rect(cx - 230, y, 460, 58, ink)
     if slot.name == "" then
-        draw.text(cx - 172, y + 22, slot.high and "High ground" or "Lane tile", 14, "a9b2bd")
-        draw.text(cx - 172, y + 46, slot.high and shared.HIGH or shared.GROUND, 16, white)
+        draw.text(cx - 212, y + 22, slot.high and "High ground" or "Lane tile", 14, "a9b2bd")
+        draw.text(cx - 212, y + 46, slot.high and shared.HIGH or shared.GROUND, 16, white)
     else
-        draw.text(cx - 172, y + 22, slot.name .. "   " .. slot.hp, 14, "a9b2bd")
-        draw.text(cx - 172, y + 46, "[X]  Retreat for half the cost", 16, white)
+        draw.text(cx - 212, y + 22, slot.name .. "   " .. slot.hp, 14, "a9b2bd")
+        draw.text(cx - 212, y + 46, slot.up .. "        [X]  Retreat", 16, white)
     end
 end)
 

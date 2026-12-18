@@ -39,6 +39,9 @@ local PREPARE, BREAK = 12, 8 -- seconds before the first wave and between waves
 local MAX_FOES = 40
 local REGEN = 2 -- health a second for lane units
 local GROWTH = 0.3 -- foes other than the boss gain this share of their health every wave
+local RANKS = {"", " II", " III"} -- an upgrade costs the unit's price times its rank
+local BOOST = 0.6 -- extra damage and health for each rank
+local WALL = 2.7 -- height of the wall tops, where ranged units stand
 local STOP = 0.9 -- how far short of a tile a blocked foe stops
 
 -- The layout repeats tools/build.mjs, which shapes the ground to match.
@@ -47,7 +50,7 @@ local PATHS = {
     {points = {{18, -24}, {18, -6}, {9, -6}, {9, 9}, {-6, 9}, {-6, 18}}},
 }
 local GROUND = {{-12, -12}, {-6, -6}, {0, -6}, {9, -6}, {9, 3}, {3, 9}, {-6, 9}, {-6, 15}, {18, -12}}
-local HIGH = {{-9, -9}, {-3, -3}, {3, -9}, {6, -3}, {12, 3}, {6, 6}, {3, 12}, {-9, 12}, {15, -9}}
+local HIGH = {{-9.75, -8.25}, {-3, -3.75}, {3, -8.25}, {6.75, -3.75}, {11.25, 3}, {6.75, 6.75}, {3, 11.25}, {-8.25, 11.25}, {15.75, -8.25}}
 
 local state = "idle" -- idle, break, wave, won or lost
 local wave, lives, embers, pause, clock = 0, LIVES, 0, 0, 0
@@ -62,12 +65,36 @@ local function announce(text)
     news = {text = text, serial = news.serial + 1}
 end
 
+-- Between waves the labels name the wave that is coming.
+local function shown()
+    return state == "break" and wave + 1 or wave
+end
+
 local function sign()
     local lantern = ecs.find("lantern")
     if not lantern then return end
-    local second = "Press F to begin.  Best: wave " .. best
-    if state == "wave" or state == "break" then second = "Lives " .. lives end
-    lantern:set("Sign", {line1 = wave > 0 and "Wave " .. wave .. " of " .. #WAVES or "LANTERN PASS", line2 = second})
+    local playing = state == "wave" or state == "break"
+    lantern:set("Sign", {
+        line1 = playing and "Wave " .. shown() .. " of " .. #WAVES or "LANTERN PASS",
+        line2 = playing and "Lives " .. lives or "Press F to begin.  Best: wave " .. best,
+    })
+end
+
+-- The yaw that turns a model's front toward dx, dz. The guide does not promise
+-- math.atan2, so this is a short approximation, good to a third of a degree.
+local function arc(t)
+    return t * (0.9724 - 0.1919 * t * t)
+end
+local function heading(dx, dz)
+    if dx == 0 and dz == 0 then return 0 end
+    if math.abs(dz) >= math.abs(dx) then
+        return arc(dx / dz) + (dz > 0 and 0 or dx >= 0 and 3.1416 or -3.1416)
+    end
+    return (dx > 0 and 1.5708 or -1.5708) - arc(dz / dx)
+end
+
+local function face(slot, yaw)
+    slot.entity:set("Position", {x = slot.x, z = slot.z, y = slot.y, yaw = yaw})
 end
 
 for _, path in ipairs(PATHS) do
@@ -106,12 +133,16 @@ local function refresh(slot)
     local unit = slot.unit
     local entity = slot.entity
     entity:set("Model", {id = unit and unit.model or slot.high and "slot_high" or "slot_ground"})
+    local up = ""
+    if unit and slot.level < #RANKS then
+        up = "[" .. unit.key .. "]  Upgrade to" .. RANKS[slot.level + 1] .. " for " .. unit.cost * slot.level
+    end
     entity:set("Slot", {
-        high = slot.high, name = unit and unit.name or "",
-        hp = unit and unit.hp and math.ceil(slot.hp) .. " / " .. unit.hp or "",
+        high = slot.high, name = unit and unit.name .. RANKS[slot.level] or "", up = up,
+        hp = unit and unit.hp and math.ceil(slot.hp) .. " / " .. slot.full or "",
     })
     if unit and unit.hp then
-        entity:set("Life", {share = slot.hp / unit.hp, tall = 2.6})
+        entity:set("Life", {share = slot.hp / slot.full, tall = 2.6})
     elseif entity:has("Life") then
         entity:remove("Life")
     end
@@ -127,12 +158,28 @@ end
 
 local function tile(id, high, spot)
     local entity = ecs.find(id) or ecs.spawn(id)
-    entity:set("Position", {x = spot[1], z = spot[2]})
     entity:set("Bounds", {width = 2.4, depth = 2.4, height = 1.6})
-    local slot = {entity = entity, high = high, x = spot[1], z = spot[2], at = {}, held = 0, wait = 0, hp = 0}
-    if not high then
-        for p, path in ipairs(PATHS) do slot.at[p] = along(path, spot[1], spot[2]) end
+    local slot = {entity = entity, high = high, x = spot[1], z = spot[2], at = {}, held = 0, wait = 0, hp = 0, rest = 0}
+    if high then
+        -- Ranged units stand on the wall and rest facing the nearest lane tile.
+        slot.y = WALL
+        local near = 1000
+        for _, other in ipairs(GROUND) do
+            local dx, dz = other[1] - spot[1], other[2] - spot[2]
+            if dx * dx + dz * dz < near then near, slot.rest = dx * dx + dz * dz, heading(dx, dz) end
+        end
+    else
+        -- Lane units rest facing the way foes arrive.
+        for p, path in ipairs(PATHS) do
+            local at = along(path, spot[1], spot[2])
+            slot.at[p] = at
+            if at then
+                local back = locate(path, at - 1)
+                slot.rest = heading(back.x - spot[1], back.z - spot[2])
+            end
+        end
     end
+    face(slot, 0)
     slots[#slots + 1], slotOf[id] = slot, slot
     refresh(slot)
 end
@@ -231,7 +278,7 @@ end
 -- A unit hits the foe in range that is closest to the lantern.
 local function strike(slot, dt)
     local unit = slot.unit
-    if unit.hp then slot.hp = math.min(unit.hp, slot.hp + REGEN * dt) end
+    if unit.hp then slot.hp = math.min(slot.full, slot.hp + REGEN * dt) end
     slot.wait = slot.wait - dt
     if slot.wait > 0 then return end
     local target, lead = nil, -1
@@ -244,13 +291,15 @@ local function strike(slot, dt)
     end
     if not target then return end
     slot.wait = unit.every
+    face(slot, heading(target.x - slot.x, target.z - slot.z))
+    local damage = unit.damage * slot.power
     if unit.splash then
         for _, foe in ipairs(foes) do
             local dx, dz = foe.x - target.x, foe.z - target.z
-            if dx * dx + dz * dz <= unit.splash * unit.splash then hurt(foe, unit.damage) end
+            if dx * dx + dz * dz <= unit.splash * unit.splash then hurt(foe, damage) end
         end
     else
-        hurt(target, unit.damage)
+        hurt(target, damage)
     end
 end
 
@@ -300,6 +349,7 @@ hook.Add("Update", "Pass.run", function(dt)
         else
             state, pause = "break", BREAK
             embers = math.min(MAX_EMBERS, embers + 5 + wave)
+            sign()
         end
     end
 end)
@@ -321,20 +371,30 @@ hook.Add("Input", "Pass.keys", function(player, key, entity)
     if not playing or not slot then return end
     if key == "X" then
         if not slot.unit then return end
-        embers = math.min(MAX_EMBERS, embers + math.floor(slot.unit.cost / 2))
+        embers = math.min(MAX_EMBERS, embers + math.floor(slot.spent / 2))
         clear(slot)
         return
     end
-    if slot.unit then return end
     for _, unit in ipairs(UNITS) do
         if unit.key == key then
-            if unit.high ~= slot.high then
+            local cost = slot.unit and unit.cost * slot.level or unit.cost
+            if slot.unit and (slot.unit ~= unit or slot.level >= #RANKS) then
+                -- another unit stands here, or this one is fully upgraded
+            elseif unit.high ~= slot.high then
                 player:notice(unit.name .. (unit.high and " needs high ground." or " fights on the lane."))
-            elseif embers < unit.cost then
+            elseif embers < cost then
                 player:notice("Not enough embers for " .. unit.name .. ".")
             else
-                embers = embers - unit.cost
-                slot.unit, slot.hp, slot.wait, slot.held = unit, unit.hp or 0, 0, 0
+                embers = embers - cost
+                if slot.unit then
+                    slot.level, slot.spent = slot.level + 1, slot.spent + cost
+                else
+                    slot.unit, slot.level, slot.spent, slot.wait, slot.held = unit, 1, cost, 0, 0
+                    face(slot, slot.rest)
+                end
+                slot.power = 1 + BOOST * (slot.level - 1)
+                slot.full = unit.hp and math.floor(unit.hp * slot.power) or 0
+                slot.hp = slot.full
                 refresh(slot)
             end
         end
@@ -346,7 +406,7 @@ hook.Add("Step", "Pass.view", function(tick, players)
     local playing = state == "wave" or state == "break"
     local info = "Press F to light the lantern.   Best: wave " .. best
     if state == "break" then
-        info = (wave == 0 and "First wave in " or "Next wave in ") .. math.ceil(pause) .. "   Look at a tile to place a unit."
+        info = "Starts in " .. math.ceil(pause) .. ".   Look at a tile to place or upgrade a unit."
     elseif state == "wave" then
         info = #foes .. " foes on the lanes"
     elseif state == "won" then
@@ -357,7 +417,7 @@ hook.Add("Step", "Pass.view", function(tick, players)
     for _, player in ipairs(players) do
         player.view = {
             playing = playing, info = info,
-            top = playing and "Wave " .. math.max(1, wave) .. " / " .. #WAVES or "Lantern Pass",
+            top = playing and "Wave " .. shown() .. " / " .. #WAVES or "Lantern Pass",
             lives = playing and "Lives  " .. lives or "",
             embers = playing and "Embers  " .. math.floor(embers) or "",
         }

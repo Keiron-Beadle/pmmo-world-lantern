@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { run, toTable, fromTable, Table, pairs, ipairs, math } from './luau.mjs';
-import { PATHS, GROUND, HIGH, LIMIT, height } from '../tools/build.mjs';
+import { PATHS, GROUND, HIGH, LIMIT, WALL, height } from '../tools/build.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
@@ -119,8 +119,11 @@ const GOOD = [['g4', '2'], ['h4', '3'], ['h3', '3'], ['g5', '1'], ['h5', '4'], [
 
 test('the scripted layout matches the generated ground', () => {
   const g = new Game(); assert.equal(g.entities.size, 19);
-  GROUND.forEach(([x, z], i) => { assert.deepEqual(g.data(`g${i + 1}`, 'Position'), { x, z }); assert.equal(height(x, z), 0); assert.equal(g.data(`g${i + 1}`, 'Model').id, 'slot_ground'); });
-  HIGH.forEach(([x, z], i) => { assert.deepEqual(g.data(`h${i + 1}`, 'Position'), { x, z }); assert.ok(height(x, z) > 1.5, `h${i + 1} is at ${height(x, z)}`); assert.equal(g.data(`h${i + 1}`, 'Slot').high, true); });
+  const walls = json('maps/pass.json').terrain_meshes.map(m => [0, 1, 2].map(k => [Math.min(...m.vertices.map(v => v[k])), Math.max(...m.vertices.map(v => v[k]))])).filter(([, [y0, y1]]) => y0 === 0 && y1 === WALL);
+  const onWall = (x, z) => walls.some(([[x0, x1], [, y1], [z0, z1]]) => x >= x0 && x <= x1 && z >= z0 && z <= z1 && y1 === WALL);
+  for (const path of PATHS) for (let i = 0; i < path.length - 1; i++) for (let t = 0; t <= 1; t += 0.05) { const x = path[i][0] + (path[i + 1][0] - path[i][0]) * t, z = path[i][1] + (path[i + 1][1] - path[i][1]) * t; assert.ok(!walls.some(([[x0, x1], , [z0, z1]]) => x > x0 - 1.4 && x < x1 + 1.4 && z > z0 - 1.4 && z < z1 + 1.4), `wall on the lane at ${x},${z}`); }
+  GROUND.forEach(([x, z], i) => { assert.deepEqual(g.data(`g${i + 1}`, 'Position'), { x, z, yaw: 0 }); assert.equal(height(x, z), 0); assert.equal(g.data(`g${i + 1}`, 'Model').id, 'slot_ground'); });
+  HIGH.forEach(([x, z], i) => { assert.deepEqual(g.data(`h${i + 1}`, 'Position'), { x, z, y: WALL, yaw: 0 }); assert.ok(onWall(x, z), `h${i + 1} is not on a wall`); assert.equal(g.data(`h${i + 1}`, 'Slot').high, true); });
   for (const path of PATHS) for (const [x, z] of path) assert.equal(height(x, z), 0);
   assert.equal(height(-6, 18), 0); assert.deepEqual(g.data('lantern', 'Position'), { x: -6, z: 18 });
 });
@@ -131,12 +134,14 @@ test('placing, refusing and retreating units', () => {
   g.press(p, 'F'); g.step(); assert.equal(p.view.playing, true); assert.equal(g.embers, 22); assert.equal(g.blocked, true);
   g.press(p, '3', 'g1'); assert.match(p.notices.at(-1), /high ground/);
   g.press(p, '1', 'h1'); assert.match(p.notices.at(-1), /lane/);
-  g.press(p, '1', 'g1'); g.press(p, '1', 'g1'); g.press(p, '4', 'h1'); g.step();
-  assert.equal(g.embers, 0); assert.deepEqual(g.data('g1', 'Slot'), { high: false, name: 'Guard', hp: '150 / 150' });
+  g.press(p, '1', 'g1'); g.press(p, '4', 'h1'); g.step();
+  assert.equal(g.embers, 0); assert.deepEqual(g.data('g1', 'Slot'), { high: false, name: 'Guard', hp: '150 / 150', up: '[1]  Upgrade to II for 8' });
+  assert.ok(Math.abs(g.data('g1', 'Position').yaw - Math.PI) < 0.01, 'a lane unit faces the gate');
   assert.equal(g.data('g1', 'Model').id, 'guard'); assert.equal(g.data('h1', 'Model').id, 'mage');
   g.press(p, '2', 'g2'); assert.match(p.notices.at(-1), /Not enough embers/);
   g.press(p, 'X', 'g1'); g.step(); assert.equal(g.embers, 4); assert.equal(g.data('g1', 'Model').id, 'slot_ground'); assert.equal(g.data('g1', 'Life'), undefined);
   g.press(p, 'X', 'lantern'); g.press(p, '1', undefined); g.press(p, 'F'); g.step(); assert.equal(g.embers, 4, 'F does nothing mid-game');
+  g.seconds(12); const had = g.embers; g.press(p, '2', 'h1'); g.press(p, '3', 'h1'); g.press(p, '4', 'h1'); g.step(); assert.equal(g.embers, had - 14); assert.equal(g.data('h1', 'Slot').name, 'Ember Mage II');
   for (const [text, costs] of [[read(CLIENT[0]).match(/GROUND = "(.*)"/)[1], [8, 12]], [read(CLIENT[0]).match(/HIGH = "(.*)"/)[1], [9, 14]]]) assert.deepEqual(text.match(/\d+/g).filter((_, i) => i % 2).map(Number), costs);
 });
 
@@ -174,11 +179,11 @@ test('the HUD and panels draw what the server sends', () => {
   assert.ok(show().some(t => /Press F/.test(t)));
   g.press(p, 'F'); g.press(p, '1', 'g1'); g.step();
   const look = id => c.view.set('target', toTable({ id, distance: 4, ...Object.fromEntries(g.entities.get(id).data) }));
-  look('g1'); assert.ok(show().some(t => /Retreat/.test(t))); assert.ok(show().some(t => /^Guard   150 \/ 150$/.test(t)));
+  look('g1'); assert.ok(show().some(t => /^\[1\]  Upgrade to II for 8 +\[X\]  Retreat$/.test(t))); assert.ok(show().some(t => /^Guard   150 \/ 150$/.test(t)));
   look('g2'); assert.ok(show().some(t => /Bulwark  12/.test(t)));
   look('h1'); assert.ok(show().some(t => /Ember Mage  14/.test(t))); assert.ok(c.drawn.length <= 64);
   const panel = id => c.frame('DrawWorld', toTable({ id, distance: 4, ...Object.fromEntries(g.entities.get(id).data) }));
-  assert.deepEqual(panel('lantern'), ['LANTERN PASS', 'Lives 10']); assert.equal(panel('g1').length, 0, 'no bar at full health');
+  assert.deepEqual(panel('lantern'), ['Wave 1 of 12', 'Lives 10']); assert.equal(panel('g1').length, 0, 'no bar at full health');
   g.seconds(40); c.frame('DrawWorld', toTable({ id: 'x', distance: 4, Foe: { kind: 'husk' }, Life: { share: 0.5, tall: 2 } })); assert.equal(c.drawn.length, 2);
   assert.deepEqual(panel('lantern')[0], 'Wave 1 of 12');
 });

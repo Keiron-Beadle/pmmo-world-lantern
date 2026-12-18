@@ -14,9 +14,10 @@ export const PATHS = [
   [[18, -24], [18, -6], [9, -6], [9, 9], [-6, 9], [-6, 18]],
 ];
 export const GROUND = [[-12, -12], [-6, -6], [0, -6], [9, -6], [9, 3], [3, 9], [-6, 9], [-6, 15], [18, -12]];
-export const HIGH = [[-9, -9], [-3, -3], [3, -9], [6, -3], [12, 3], [6, 6], [3, 12], [-9, 12], [15, -9]];
+export const HIGH = [[-9.75, -8.25], [-3, -3.75], [3, -8.25], [6.75, -3.75], [11.25, 3], [6.75, 6.75], [3, 11.25], [-8.25, 11.25], [15.75, -8.25]]; // on top of the walls
 const YARD = [-15, 16.5, 15, 24]; // flat ground around the lantern and the spawn points
-const TOP = 2.2; // height of the cliffs above the lane
+const TOP = 2.2; // height of the ground above the lane
+export const WALL = 2.7; // top of the stone walls that line the lane
 
 const segments = [...new Set(PATHS.flatMap(p => p.slice(1).map((b, i) => JSON.stringify([p[i], b]))))].map(s => JSON.parse(s));
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
@@ -43,6 +44,19 @@ function box(color, x0, y0, z0, x1, y1, z1) {
   const triangles = [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
   return { color, vertices, triangles };
 }
+// The height grid can only slope, so every sloping cell beside the lane gets a
+// stone block on top. Runs of cells along a row share one block.
+const walls = [];
+for (let r = 0; r < N - 1; r++) {
+  let from = null;
+  for (let c = 0; c <= N - 1; c++) {
+    const corners = c < N - 1 ? [[c, r], [c + 1, r], [c, r + 1], [c + 1, r + 1]] : [];
+    const steep = corners.some(([i, j]) => laneDistance(at(i), at(j)) <= 1.6) && corners.some(([i, j]) => terrain[j][i] >= 1.5);
+    if (steep && from === null) from = c;
+    if (!steep && from !== null) { walls.push(box('77737f', at(from), 0, at(r), at(c), WALL, at(r + 1))); from = null; }
+  }
+}
+
 const gate = x => [
   box('6b6672', x - 2.3, 0, -23.2, x - 1.5, 4.2, -22.2), box('6b6672', x + 1.5, 0, -23.2, x + 2.3, 4.2, -22.2),
   box('7d7786', x - 2.5, 4.2, -23.3, x + 2.5, 5, -22.1),
@@ -58,7 +72,7 @@ out('maps/pass.json', {
   player_spawns: [-10.5, -7.5, -4.5, -1.5, 1.5, 4.5, 7.5, 10.5].flatMap(x => [[x, 20.5], [x, 22.5]]),
   ground_color: '4f6f4a', sky_color: '2b3358', horizon_color: 'f0a070',
   terrain,
-  terrain_meshes: [...gate(-12), ...gate(18), box('8a7f6d', -3, 2, 5.4, -1, 2.35, 12.6)],
+  terrain_meshes: [...walls, ...gate(-12), ...gate(18), box('8a7f6d', -3, WALL - 0.3, 5.4, -1, WALL + 0.05, 12.6)],
   environment: {
     variation: '6f8a4f', noise_scale: 30, margin: 80,
     fog_color: 'c9a58c', fog_density: 0.008, clouds: 0.5,
@@ -72,7 +86,7 @@ out('maps/pass.json', {
   scenery: [
     { visual: 'pine', origin: [0, 0, 0], spread: [23, 0, 23], count: 260, seed: 11, scale: [0.7, 1.6], yaw: [0, 6.283], shade: 0.3, shadows: true, exclude: clear(4.6) },
     { visual: 'rock', origin: [0, 0, 0], spread: [23, 0, 23], count: 140, seed: 23, scale: [0.4, 1.4], yaw: [0, 6.283], shade: 0.3, exclude: clear(4.6) },
-    { visual: 'tuft', origin: [0, 0, 0], spread: [23, 0, 23], count: 2500, seed: 37, scale: [0.6, 1.4], yaw: [0, 6.283], shade: 0.25, exclude: clear(1.8) },
+    { visual: 'tuft', origin: [0, 0, 0], spread: [23, 0, 23], count: 2500, seed: 37, scale: [0.6, 1.4], yaw: [0, 6.283], shade: 0.25, exclude: clear(3.1) },
     { visual: 'post', origin: [-10.6, 0, -21], step: [0, 0, 5], count: 3 },
     { visual: 'post', origin: [19.4, 0, -21], step: [0, 0, 5], count: 3 },
     { visual: 'post', origin: [-7, 0, -7.4], step: [5, 0, 0], count: 3 },
