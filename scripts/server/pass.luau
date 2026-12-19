@@ -3,7 +3,7 @@
 -- foes, and high tiles hold ranged units that foes cannot reach.
 --
 -- Foes are script entities moved here every update. The game's own mobs cannot
--- follow a path or be hurt by a script. A world has 64 script entities: 18 tiles,
+-- follow a path or be hurt by a script. A world has 128 script entities: 18 tiles,
 -- the lantern and up to MAX_FOES foes.
 local UNITS = {
     {key = "1", name = "Guard", model = "guard", high = false, cost = 8, hp = 150, damage = 16, every = 1, block = 2, range = 1.8},
@@ -16,7 +16,7 @@ local FOES = {
     wisp = {hp = 28, speed = 2.4, damage = 3, bounty = 1, leak = 1, tall = 1.7},
     husk = {hp = 70, speed = 1.5, damage = 6, bounty = 1, leak = 1, tall = 2.1},
     brute = {hp = 300, speed = 1, damage = 16, bounty = 4, leak = 2, tall = 3.4},
-    king = {hp = 4500, speed = 0.7, damage = 40, bounty = 0, leak = 10, tall = 5, boss = true},
+    king = {hp = 3800, speed = 0.7, damage = 40, bounty = 0, leak = 10, tall = 5, boss = true},
 }
 -- Each group: foe, how many, seconds apart, gate, seconds before the first.
 local WAVES = {
@@ -26,19 +26,19 @@ local WAVES = {
     {{"husk", 6, 2, 2, 0}, {"husk", 6, 2, 1, 1}},
     {{"wisp", 12, 0.8, 2, 0}, {"husk", 8, 1.6, 1, 0}, {"brute", 1, 1, 1, 14}},
     {{"brute", 2, 6, 1, 0}, {"husk", 10, 1.5, 2, 0}},
-    {{"wisp", 16, 0.6, 1, 0}, {"wisp", 16, 0.6, 2, 4}, {"brute", 2, 5, 2, 12}},
-    {{"husk", 12, 1.2, 1, 0}, {"husk", 12, 1.2, 2, 0}, {"brute", 2, 4, 1, 10}},
-    {{"brute", 4, 4, 1, 0}, {"brute", 4, 4, 2, 2}, {"wisp", 10, 0.5, 1, 14}},
-    {{"husk", 16, 1, 1, 0}, {"husk", 16, 1, 2, 0}, {"brute", 3, 3, 2, 12}},
-    {{"brute", 5, 3, 1, 0}, {"brute", 5, 3, 2, 0}, {"wisp", 20, 0.4, 1, 10}},
-    {{"king", 1, 1, 1, 6}, {"husk", 8, 2, 2, 0}, {"wisp", 12, 1, 1, 20}, {"brute", 2, 8, 2, 25}},
+    {{"wisp", 24, 0.45, 1, 0}, {"wisp", 24, 0.45, 2, 4}, {"husk", 10, 1.2, 1, 6}, {"brute", 2, 5, 2, 12}},
+    {{"husk", 20, 0.8, 1, 0}, {"husk", 20, 0.8, 2, 0}, {"brute", 2, 4, 1, 10}},
+    {{"brute", 4, 4, 1, 0}, {"brute", 4, 4, 2, 2}, {"wisp", 30, 0.35, 1, 10}, {"wisp", 20, 0.35, 2, 14}},
+    {{"husk", 26, 0.7, 1, 0}, {"husk", 26, 0.7, 2, 0}, {"brute", 3, 3, 2, 12}, {"wisp", 16, 0.4, 1, 16}},
+    {{"brute", 4, 3, 1, 0}, {"brute", 4, 3, 2, 0}, {"wisp", 36, 0.3, 1, 10}, {"husk", 24, 0.6, 2, 10}},
+    {{"king", 1, 1, 1, 6}, {"husk", 20, 1, 2, 0}, {"wisp", 30, 0.5, 1, 20}, {"brute", 3, 6, 2, 25}, {"husk", 16, 0.8, 1, 30}},
 }
 local LIVES = 10
 local START_EMBERS, MAX_EMBERS, INCOME = 22, 99, 1 -- income is embers a second
 local PREPARE, BREAK = 12, 8 -- seconds before the first wave and between waves
-local MAX_FOES = 40
+local MAX_FOES = 80
 local REGEN = 2 -- health a second for lane units
-local GROWTH = 0.3 -- foes other than the boss gain this share of their health every wave
+local GROWTH = 0.22 -- foes other than the boss gain this share of their health every wave
 local RANKS = {"", " II", " III"} -- an upgrade costs the unit's price times its rank
 local BOOST = 0.6 -- extra damage and health for each rank
 local WALL = 2.7 -- height of the wall tops, where ranged units stand
@@ -60,6 +60,29 @@ local foes, spare = {}, {} -- living foes, and foe numbers free to reuse
 local groups = {} -- what is left to spawn this wave
 local news = {text = "", serial = 0}
 local seen = {} -- player ID -> last news shown
+
+-- Sounds and bursts for the clients. A snapshot keeps only the last 16 messages
+-- for two seconds, so one message goes out every FX_GAP seconds at most. It
+-- carries the highest ranked sound and the three highest ranked bursts.
+local FX_GAP = 0.25
+local RANK = {hit = 1, splash = 2, kill = 3, place = 4, retreat = 4, upgrade = 4, life = 5, wave = 6, won = 7, lost = 7}
+local fx, sound, quiet = {}, nil, 0
+
+local function cue(name)
+    if not sound or RANK[name] > RANK[sound] then sound = name end
+end
+
+local function burst(kind, x, z)
+    cue(kind)
+    local spot, low = #fx + 1, RANK[kind]
+    if spot > 3 then
+        spot = nil
+        for i, old in ipairs(fx) do
+            if RANK[old.kind] < low then spot, low = i, RANK[old.kind] end
+        end
+    end
+    if spot then fx[spot] = {kind = kind, x = x, z = z} end
+end
 
 local function announce(text)
     news = {text = text, serial = news.serial + 1}
@@ -207,6 +230,7 @@ local function finish(result)
     foes, spare, groups = {}, {}, {}
     for _, slot in ipairs(slots) do clear(slot) end
     state, wave = result, 0
+    cue(result)
     sign()
 end
 
@@ -216,6 +240,7 @@ local function begin(number)
         groups[#groups + 1] = {kind = group[1], left = group[2], gap = group[3], path = group[4], due = group[5]}
     end
     announce("Wave " .. number .. " of " .. #WAVES)
+    cue("wave")
     sign()
 end
 
@@ -238,6 +263,7 @@ local function hurt(foe, amount)
     foe.hp = foe.hp - amount
     if foe.hp <= 0 then
         embers = math.min(MAX_EMBERS, embers + foe.def.bounty)
+        burst("kill", foe.x, foe.z)
     else
         foe.entity:set("Life", {share = foe.hp / foe.full, tall = foe.def.tall})
     end
@@ -266,6 +292,7 @@ local function march(foe, dt)
     foe.dist = target
     if target >= path.total then
         lives = lives - foe.def.leak
+        burst("life", foe.x, foe.z)
         foe.hp = 0
         sign()
         return
@@ -293,6 +320,7 @@ local function strike(slot, dt)
     slot.wait = unit.every
     face(slot, heading(target.x - slot.x, target.z - slot.z))
     local damage = unit.damage * slot.power
+    burst(unit.splash and "splash" or "hit", target.x, target.z)
     if unit.splash then
         for _, foe in ipairs(foes) do
             local dx, dz = foe.x - target.x, foe.z - target.z
@@ -304,6 +332,15 @@ local function strike(slot, dt)
 end
 
 hook.Add("Update", "Pass.run", function(dt)
+    quiet = quiet + dt
+    if sound and quiet >= FX_GAP then
+        local data = {sound = sound}
+        for i, b in ipairs(fx) do
+            data["k" .. i], data["x" .. i], data["z" .. i] = b.kind, b.x, b.z
+        end
+        world.send("Fx", data)
+        fx, sound, quiet = {}, nil, 0
+    end
     if state ~= "wave" and state ~= "break" then return end
     embers = math.min(MAX_EMBERS, embers + INCOME * dt)
     if state == "break" then
@@ -364,6 +401,7 @@ hook.Add("Input", "Pass.keys", function(player, key, entity)
         if playing then return end
         state, wave, lives, embers, pause = "break", 0, LIVES, START_EMBERS, PREPARE
         announce(player.name .. " lit the lantern. Place your units!")
+        cue("upgrade")
         sign()
         return
     end
@@ -372,6 +410,7 @@ hook.Add("Input", "Pass.keys", function(player, key, entity)
     if key == "X" then
         if not slot.unit then return end
         embers = math.min(MAX_EMBERS, embers + math.floor(slot.spent / 2))
+        cue("retreat")
         clear(slot)
         return
     end
@@ -386,6 +425,7 @@ hook.Add("Input", "Pass.keys", function(player, key, entity)
                 player:notice("Not enough embers for " .. unit.name .. ".")
             else
                 embers = embers - cost
+                cue(slot.unit and "upgrade" or "place")
                 if slot.unit then
                     slot.level, slot.spent = slot.level + 1, slot.spent + cost
                 else

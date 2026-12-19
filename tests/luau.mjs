@@ -16,6 +16,7 @@ export const toTable = v => Array.isArray(v) ? new Table(v.map((x, i) => [i + 1,
   : v && typeof v === 'object' && !(v instanceof Table) ? new Table(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, toTable(x)])) : v;
 export const fromTable = v => v instanceof Table ? Object.fromEntries([...v.map].map(([k, x]) => [k, fromTable(x)])) : v;
 
+export const work = { n: 0 }; // calls and loop turns, a stand-in for the engine's execution guard
 const type = v => v === undefined ? 'nil' : v instanceof Table ? 'table' : typeof v;
 const same = (op, a, b, types) => {
   if (type(a) !== type(b) || !types.includes(type(a))) throw Error(`attempt to ${op} ${type(a)} and ${type(b)}`);
@@ -27,7 +28,7 @@ const $ = {
     throw Error(`attempt to index ${type(t)} with ${String(k)}`);
   },
   assign(t, k, v) { if (!(t instanceof Table)) throw Error(`attempt to assign to ${type(t)}.${String(k)}`); t.set(k, v); },
-  call(f, ...args) { if (type(f) !== 'function') throw Error(`attempt to call ${type(f)}`); return f(...args); },
+  call(f, ...args) { work.n++; if (type(f) !== 'function') throw Error(`attempt to call ${type(f)}`); return f(...args); },
   len(v) { if (v instanceof Table) return v.length; if (type(v) === 'string') return Buffer.byteLength(v); throw Error(`attempt to get length of ${type(v)}`); },
   neg(v) { same('negate', v, 0, ['number']); return -v; },
   concat(a, b) { for (const v of [a, b]) if (!['string', 'number'].includes(type(v))) throw Error(`attempt to concatenate ${type(v)}`); return `${a}${b}`; },
@@ -37,6 +38,7 @@ const $ = {
     return op === '+' ? a + b : op === '-' ? a - b : op === '*' ? a * b : op === '/' ? a / b : a - Math.floor(a / b) * b;
   },
   compare(op, a, b) { same('compare', a, b, ['number', 'string']); return op === '<' ? a < b : op === '>' ? a > b : op === '<=' ? a <= b : a >= b; },
+  work,
   table(items) { const t = new Table(); let n = 0; for (const [k, v] of items) t.set(k === undefined ? ++n : k, v); return t; },
 };
 
@@ -182,7 +184,7 @@ export function run(source, globals, { client = false } = {}) {
       const body = block('end');
       expect('end');
       scopes.pop();
-      return `${head}{${body}}`;
+      return `${head}{$.work.n++;${body}}`;
     }
     if (accept('return')) {
       const bare = ['end', 'else', 'elseif'].some(peek) || tokens[at].kind === 'end';

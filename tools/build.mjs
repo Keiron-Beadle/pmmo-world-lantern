@@ -1,11 +1,12 @@
 // Run with: node tools/build.mjs
-// Writes maps/pass.json and every file in models/. Edit the numbers here, not the output.
+// Writes maps/pass.json and every file in models/ and audio/. Edit the numbers here, not the output.
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const out = (path, value) => writeFileSync(new URL(path, root), JSON.stringify(value) + '\n');
 mkdirSync(new URL('maps', root), { recursive: true });
 mkdirSync(new URL('models', root), { recursive: true });
+mkdirSync(new URL('audio', root), { recursive: true });
 
 // ---- Layout. The server script repeats PATHS and SLOTS, and a test compares them.
 export const LIMIT = 24;
@@ -121,3 +122,37 @@ model('pine', [['pole', [0, 0.6, 0], [0.3, 1.2, 0.3], '5a3f2a'], ['cone', [0, 2,
 model('rock', [['round', [0, 0.3, 0], [1.2, 0.8, 1], '77737f'], ['round', [0.4, 0.2, 0.3], [0.7, 0.5, 0.6], '66626e']]);
 model('tuft', [['cone', [0, 0.15, 0], [0.12, 0.3, 0.12], '7fa05a', { ink: false }], ['cone', [0.1, 0.11, 0.05], [0.1, 0.22, 0.1], '6f8a4f', { ink: false }]]);
 model('post', [['pole', [0, 0.7, 0], [0.14, 1.4, 0.14], '3b3442'], ['gem', [0, 1.55, 0], [0.3, 0.4, 0.3], 'ffc65e', glow]]);
+
+// ---- Sounds: 16-bit mono WAV. A note is [start, length, from Hz, to Hz, loudness],
+// a sine with a little octave that fades to nothing.
+const RATE = 11025;
+function clip(id, notes) {
+  const samples = Math.round(RATE * Math.max(...notes.map(([start, length]) => start + length)));
+  const wav = Buffer.alloc(44 + 2 * samples);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(RATE, 24); wav.writeUInt32LE(RATE * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(2 * samples, 40);
+  for (let i = 0; i < samples; i++) {
+    let v = 0;
+    for (const [start, length, from, to, loud] of notes) {
+      const u = (i / RATE - start) / length;
+      if (u < 0 || u >= 1) continue;
+      const phase = 2 * Math.PI * length * (from * u + (to - from) * u * u / 2);
+      v += loud * Math.min(1, u * length / 0.005) * (1 - u) ** 2 * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
+    }
+    wav.writeInt16LE(Math.round(clamp(v, -1, 1) * 32767), 44 + 2 * i);
+  }
+  writeFileSync(new URL(`audio/${id}.wav`, root), wav);
+}
+const tune = (notes, gap, length, loud) => notes.map((hz, i) => [i * gap, length, hz, hz, loud]);
+const [A3, D4, F4, G4, A4, C5, D5, E5, G5, C6] = [220, 294, 349, 392, 440, 523, 587, 659, 784, 1047];
+clip('place', tune([C5, G5], 0.07, 0.18, 0.35));
+clip('upgrade', tune([C5, E5, G5, C6], 0.06, 0.25, 0.25));
+clip('retreat', tune([G5, C5], 0.07, 0.18, 0.3));
+clip('hit', [[0, 0.08, 240, 120, 0.25]]);
+clip('splash', [[0, 0.25, 180, 80, 0.3], [0, 0.22, 330, 880, 0.12]]);
+clip('kill', [[0, 0.16, 700, 260, 0.25]]);
+clip('wave', [[0, 0.4, G4 / 2, G4 / 2, 0.4], [0.28, 0.6, D5 / 2, D5 / 2, 0.4]]);
+clip('life', [[0, 0.45, 233, 110, 0.4], [0, 0.45, 277, 131, 0.25]]);
+clip('won', [...tune([C5, E5, G5], 0.12, 0.3, 0.3), [0.36, 0.9, C6, C6, 0.25], [0.36, 0.9, G5, G5, 0.15], [0.36, 0.9, E5, E5, 0.15]]);
+clip('lost', [...tune([A4, F4, D4], 0.25, 0.4, 0.3), [0.75, 0.7, A3, A3, 0.35]]);

@@ -37,3 +37,34 @@ hook.Add("DrawWorld", "Pass.world", function(entity)
         draw.rect(64, 40, 192 * entity.Life.share, 16, entity.Foe and "ff5a4f" or "8df06a")
     end
 end)
+
+-- The server sends one Fx message at a time: a sound and up to three bursts.
+local bursts = {}
+
+hook.Add("Message", "Pass.fx", function(name, data)
+    if name ~= "Fx" then return end
+    audio.play(data.sound)
+    if data.k1 then table.insert(bursts, {kind = data.k1, x = data.x1, z = data.z1}) end
+    if data.k2 then table.insert(bursts, {kind = data.k2, x = data.x2, z = data.z2}) end
+    if data.k3 then table.insert(bursts, {kind = data.k3, x = data.x3, z = data.z3}) end
+end)
+
+hook.Add("Render", "Pass.bursts", function(dt)
+    for _, b in ipairs(bursts) do
+        if b.kind == "splash" then
+            scene.burst(b.x - 1.3, 0.8, b.z, "c77dff")
+            scene.burst(b.x + 1.3, 0.8, b.z, "c77dff")
+            scene.burst(b.x, 0.8, b.z - 1.3, "ff9a3c")
+            scene.burst(b.x, 0.8, b.z + 1.3, "ff9a3c")
+        elseif b.kind == "kill" then
+            scene.burst(b.x, 0.8, b.z, "ff5a4f")
+            scene.burst(b.x, 1.8, b.z, "a8e6ff")
+        elseif b.kind == "life" then
+            scene.burst(b.x, 1.2, b.z, "ff5a4f")
+            scene.burst(b.x, 3.2, b.z, "ff5a4f")
+        else
+            scene.burst(b.x, 1.2, b.z, "ffd27a")
+        end
+    end
+    table.clear(bursts)
+end)

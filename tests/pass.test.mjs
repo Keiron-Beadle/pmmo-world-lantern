@@ -4,15 +4,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { run, toTable, fromTable, Table, pairs, ipairs, math } from './luau.mjs';
+import { run, toTable, fromTable, Table, pairs, ipairs, math, work } from './luau.mjs';
 import { PATHS, GROUND, HIGH, LIMIT, WALL, height } from '../tools/build.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
 const json = path => JSON.parse(read(path));
 const world = json('world.json');
+const size = f => readFileSync(new URL(f, root)).length;
 const bytes = s => Buffer.byteLength(s), ID = /^[A-Za-z0-9_-]{1,64}$/, DT = 1 / 60;
 const CLIENT = ['scripts/shared/rules.luau', 'scripts/client/hud.luau'];
+const MAX_FOES = +read('scripts/server/pass.luau').match(/MAX_FOES = (\d+)/)[1];
 
 function checkFields(fields, where, most = 12) {
   assert.ok(Object.keys(fields).length <= most, `${where} has ${Object.keys(fields).length} fields`);
@@ -33,7 +35,7 @@ function makeHooks() {
 
 class Client {
   constructor() {
-    this.hooks = makeHooks(); this.view = toTable({ data: {}, width: 1280, height: 720 }); this.drawn = [];
+    this.hooks = makeHooks(); this.view = toTable({ data: {}, width: 1280, height: 720 }); this.drawn = []; this.bursts = []; this.played = []; this.now = 0;
     const num = (...v) => v.forEach(x => assert.ok(Number.isFinite(x), `bad number ${x}`));
     const color = c => assert.match(c, /^([0-9a-f]{6}|[0-9a-f]{8})$/);
     const draw = toTable({
@@ -41,23 +43,34 @@ class Client {
       text: (x, y, t, s, c) => { num(x, y, s); assert.equal(typeof t, 'string'); color(c); this.drawn.push(t); },
       billboard: num,
     });
-    const globals = { shared: new Table(), view: this.view, draw, hook: this.hooks.table, math: toTable(math) };
+    const audio = toTable({ play: clip => { assert.ok(world.files.includes(`audio/${clip}.wav`), `no clip ${clip}`); assert.ok(this.played.length === 0 || this.now - this.played.at(-1)[0] >= 80, 'two sounds within 80 ms'); this.played.push([this.now, clip]); } });
+    const scene = toTable({ burst: (x, y, z, c) => { assert.ok(this.rendering, 'burst outside Render'); num(x, y, z); color(c); this.bursts.push([x, y, z, c]); } });
+    const table = toTable({ insert: (list, v) => { if (list.length < 96) { checkFields(fromTable(v), 'record', 48); list.set(list.length + 1, v); } }, clear: list => list.map.clear() });
+    const globals = { shared: new Table(), view: this.view, draw, audio, scene, table, ipairs, hook: this.hooks.table, math: toTable(math) };
     this.tokens = CLIENT.reduce((n, f) => n + run(read(f), globals, { client: true }), 0);
   }
-  frame(event = 'Draw', arg) { this.drawn = []; this.hooks.fire(event, arg); return this.drawn.filter(Boolean); }
+  frame(event = 'Draw', arg) { this.drawn = []; this.rendering = event === 'Render'; this.hooks.fire(event, arg); this.rendering = false; return this.drawn.filter(Boolean); }
+  // A server message arrives, then a frame is rendered.
+  message(ms, name, data) { this.now = ms; this.hooks.fire('Message', name, toTable(data)); this.frame('Render', DT); }
 }
 
 class Game {
   constructor(saved = {}) {
-    this.tick = 0; this.players = []; this.entities = new Map(); this.hooks = makeHooks(); this.saved = saved; this.most = 0; this.binds = {};
+    this.tick = 0; this.players = []; this.entities = new Map(); this.hooks = makeHooks(); this.saved = saved; this.most = 0; this.binds = {}; this.sent = []; this.busiest = 0;
     const ecs = toTable({
       now: () => 1797000000, find: id => this.entities.get(id), spawn: id => this.spawn(id),
       query: names => toTable([...this.entities.values()].filter(e => ipairs(names).every(([, n]) => e.data.has(n)))),
       read: k => this.saved[k], save: (k, v) => { assert.ok(Number.isInteger(v)); this.saved[k] = v; },
     });
+    // The last 16 messages stay in snapshots for two seconds, so no two-second window may hold more.
+    const world = toTable({ send: (name, data) => {
+      assert.match(name, ID); const f = fromTable(data); checkFields(f, name);
+      this.sent.push(this.tick); assert.ok(this.sent.filter(t => t > this.tick - 120).length <= 16, 'more than 16 messages in two seconds');
+      for (const p of this.players) p.client.message(this.tick * 1000 / 60, name, f);
+    } });
     const shared = new Table(), input = toTable({ bind: (k, r) => { assert.match(k, /^[1-90BCEFGHIJKLNOPRTUXYZ]$/); assert.ok(!(k in this.binds)); assert.ok(r === undefined || r <= 8); this.binds[k] = r; } });
     run(read(CLIENT[0]), { shared }, { client: true });
-    run(read('scripts/server/pass.luau'), { shared, ecs, input, hook: this.hooks.table, pairs, ipairs, math: toTable(math) });
+    run(read('scripts/server/pass.luau'), { shared, ecs, input, world, hook: this.hooks.table, pairs, ipairs, math: toTable(math) });
     this.hooks.fire('Start');
   }
   spawn(id) {
@@ -71,7 +84,7 @@ class Game {
     e.set('despawn', () => { assert.ok(this.entities.delete(id), `${id} despawned twice`); });
     this.entities.set(id, e);
     this.most = Math.max(this.most, this.entities.size);
-    assert.ok(this.entities.size <= 64, 'more than 64 script entities');
+    assert.ok(this.entities.size <= 128, 'more than 128 script entities');
     return e;
   }
   join(name) { const p = { id: this.players.length + 1, name, view: {}, notices: [], client: new Client() }; this.players.push(p); return p; }
@@ -86,7 +99,7 @@ class Game {
       const snaps = this.players.map(p => toTable({ id: p.id, x: 0, y: 0.9, z: 20, hp: 100 }));
       this.blocked = this.hooks.fire('Step', this.tick, toTable(snaps), new Table());
       this.players.forEach((p, i) => { const s = fromTable(snaps[i]); checkFields(s.view, 'view', 16); p.view = s.view; if (s.notice) { assert.ok(bytes(s.notice) <= 140); p.notices.push(s.notice); } });
-      this.hooks.fire('Update', DT);
+      const before = work.n; this.hooks.fire('Update', DT); this.busiest = Math.max(this.busiest, work.n - before);
     }
   }
   seconds(s) { this.step(Math.round(s * 60)); }
@@ -157,14 +170,24 @@ test('doing nothing loses early, and the record is kept', () => {
   const { g, p, wave, result, most } = play([]);
   assert.ok(wave <= 3, `lost on wave ${wave}`); assert.match(result, /went out/); assert.equal(g.entities.size, 19, 'foes cleaned up'); assert.equal(g.blocked, false);
   assert.match(p.notices.at(-1), /went out on wave/); assert.equal(g.saved.best ?? 0, wave - 1);
+  g.seconds(1); assert.deepEqual([...new Set(p.client.played.map(([, clip]) => clip))], ['upgrade', 'wave', 'life', 'lost']);
+  assert.ok(p.client.bursts.some(([x, y, z]) => Math.hypot(x + 6, z - 18) < 0.1 && y > 3), 'a burst at the lantern');
   g.press(p, 'F'); g.step(); assert.equal(g.lives, 10); assert.equal(g.state, 1);
   const again = new Game({ best: 7 }); again.join('Bo'); again.step(); assert.match(again.players[0].view.info, /Best: wave 7/); assert.match(again.data('lantern', 'Sign').line2, /wave 7/);
 });
 
 test('a sensible defence wins all twelve waves, a thin one does not', () => {
   const good = play(GOOD);
-  console.log(`full defence: ${good.result} with ${good.lives} lives, most entities ${good.most}`);
-  assert.match(good.result, /Victory/); assert.equal(good.g.saved.best, 12); assert.ok(good.most <= 64);
+  console.log(`full defence: ${good.result} with ${good.lives} lives, most entities ${good.most}, busiest update ${good.g.busiest} calls and loop turns`);
+  assert.match(good.result, /Victory/); assert.equal(good.g.saved.best, 12); assert.ok(good.most > 64 && good.most <= 19 + MAX_FOES, `${good.most} entities`);
+  // The guide allows 10,000 interrupt checks per call without saying what one is. Stay far below.
+  assert.ok(good.g.busiest < 5000, `${good.g.busiest} calls and loop turns in one update`);
+  // Sounds and bursts: every send is checked against the 16-message window as it happens.
+  good.g.seconds(1); const c = good.p.client, heard = new Set(c.played.map(([, clip]) => clip)), sent = good.g.sent;
+  for (const clip of ['upgrade', 'place', 'wave', 'hit', 'splash', 'kill', 'won']) assert.ok(heard.has(clip), `never heard ${clip}`);
+  const window = Math.max(...sent.map(t => sent.filter(u => u > t - 120 && u <= t).length));
+  console.log(`effects: ${sent.length} messages, at most ${window} in two seconds, ${c.bursts.length} bursts`);
+  assert.ok(window <= 16 && c.bursts.length > sent.length); assert.equal(c.played.at(-1)[1], 'won');
   const thin = play(GOOD.slice(0, 4));
   console.log(`four units only: reached wave ${thin.wave}`);
   assert.match(thin.result, /went out/); assert.ok(thin.wave >= 4 && thin.wave <= 9, `wave ${thin.wave}`);
@@ -193,16 +216,30 @@ test('sixteen players mashing keys never cause an error', () => {
   const g = new Game(); for (let i = 0; i < 16; i++) g.join(`P${i}`);
   const ids = [...g.entities.keys()];
   for (let i = 0; i < 30000; i++) { g.press(g.players[rnd(16)], '1234XFFE'[rnd(8)], [...ids, 'foe1', 'foe2'][rnd(ids.length + 2)]); g.step(); }
-  assert.ok(g.most <= 64);
+  assert.ok(g.most <= 19 + MAX_FOES);
 });
 
 test('package and client stay inside the documented limits', () => {
   const c = new Client();
   assert.ok(c.tokens <= 4096, `${c.tokens} tokens`); assert.ok(bytes(CLIENT.map(read).join('')) <= 16384);
-  const disk = ['models', 'scripts/server', 'scripts/client', 'scripts/shared'].flatMap(d => readdirSync(new URL(d, root)).map(f => `${d}/${f}`)).concat('hud.json');
+  const disk = ['audio', 'models', 'scripts/server', 'scripts/client', 'scripts/shared'].flatMap(d => readdirSync(new URL(d, root)).map(f => `${d}/${f}`)).concat('hud.json');
   assert.deepEqual([...world.files].sort(), disk.sort());
   const map = json(`maps/${world.entry_map}.json`);
-  assert.ok(bytes(read('maps/pass.json')) + world.files.reduce((n, f) => n + bytes(read(f)), 0) <= 524288);
+  assert.ok(bytes(read('maps/pass.json')) + world.files.reduce((n, f) => n + size(f), 0) <= 524288);
+  assert.ok(world.files.length <= 96 && world.files.every(f => size(f) <= (f.startsWith('models/') ? 131072 : 65536)));
+  assert.ok(19 + MAX_FOES <= 128 - 16, 'keep headroom under 128 script entities');
+  // Clips: nonempty 16-bit PCM WAV, mono or stereo, 8,000-96,000 Hz.
+  for (const f of world.files.filter(f => f.startsWith('audio/'))) {
+    const wav = readFileSync(new URL(f, root));
+    assert.equal(wav.toString('latin1', 0, 4) + wav.toString('latin1', 8, 16) + wav.toString('latin1', 36, 40), 'RIFFWAVEfmt data', f);
+    assert.equal(wav.readUInt32LE(4), wav.length - 8); assert.equal(wav.readUInt32LE(16), 16); assert.equal(wav.readUInt16LE(20), 1, 'PCM');
+    const channels = wav.readUInt16LE(22), rate = wav.readUInt32LE(24);
+    assert.ok([1, 2].includes(channels) && rate >= 8000 && rate <= 96000); assert.equal(wav.readUInt16LE(34), 16);
+    assert.equal(wav.readUInt32LE(28), rate * channels * 2); assert.equal(wav.readUInt16LE(32), channels * 2);
+    assert.ok(wav.readUInt32LE(40) > 0 && wav.readUInt32LE(40) === wav.length - 44); assert.equal(wav.readInt16LE(wav.length - 2), 0, 'ends silent');
+    let peak = 0; for (let i = 44; i < wav.length; i += 2) peak = Math.max(peak, Math.abs(wav.readInt16LE(i)));
+    assert.ok(peak > 3000 && peak < 30000, `${f} peaks at ${peak}`);
+  }
   const models = world.files.filter(f => f.startsWith('models/')).map(f => f.slice(7, -5));
   for (const id of models) for (const part of json(`models/${id}.json`)) {
     assert.ok(['cube', 'round', 'plate', 'taper', 'pole', 'cone', 'gem'].includes(part.shape)); assert.match(part.color, /^[0-9a-f]{6}$/);
