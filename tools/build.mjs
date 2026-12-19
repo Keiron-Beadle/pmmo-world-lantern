@@ -71,6 +71,7 @@ const patch = (s, color) => { const [x0, z0, x1, z1] = rect(s, 1.7); return { ce
 out('maps/pass.json', {
   field_limit: LIMIT,
   player_spawns: [-10.5, -7.5, -4.5, -1.5, 1.5, 4.5, 7.5, 10.5].flatMap(x => [[x, 20.5], [x, 22.5]]),
+  portals: [{ url: 'https://github.com/Keiron-Beadle/pmmo-world-stairs', name: 'Infinite Stairs', x: 14, z: 21.5 }],
   ground_color: '4f6f4a', sky_color: '2b3358', horizon_color: 'f0a070',
   terrain,
   terrain_meshes: [...walls, ...gate(-12), ...gate(18), box('8a7f6d', -3, WALL - 0.3, 5.4, -1, WALL + 0.05, 12.6)],

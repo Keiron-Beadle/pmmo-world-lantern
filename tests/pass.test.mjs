@@ -247,7 +247,7 @@ test('package and client stay inside the documented limits', () => {
     assert.deepEqual(Object.keys(part).filter(k => !['shape', 'position', 'size', 'color', 'glow', 'ink'].includes(k)), []);
   }
   for (const id of read('scripts/server/pass.luau').match(/model = "(\w+)"/g).map(m => m.slice(9, -1)).concat('wisp', 'husk', 'brute', 'king', 'lantern', 'slot_ground', 'slot_high', ...map.scenery.map(s => s.visual))) assert.ok(models.includes(id), id);
-  assert.deepEqual(Object.keys(map).sort(), ['environment', 'field_limit', 'ground_color', 'horizon_color', 'player_spawns', 'scenery', 'sky_color', 'terrain', 'terrain_meshes']);
+  assert.deepEqual(Object.keys(map).sort(), ['environment', 'field_limit', 'ground_color', 'horizon_color', 'player_spawns', 'portals', 'scenery', 'sky_color', 'terrain', 'terrain_meshes']);
   assert.equal(map.field_limit, LIMIT); assert.equal(map.player_spawns.length, world.max_players);
   for (const [x, z] of map.player_spawns) assert.equal(height(x, z), 0);
   assert.ok(map.environment.patches.length <= 16 && map.scenery.length <= 64 && map.scenery.every(s => (s.exclude ?? []).length <= 32));

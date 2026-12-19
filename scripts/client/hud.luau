@@ -5,11 +5,13 @@ hook.Add("Draw", "Pass.hud", function()
     local game = view.data
     if not game.top then return end
     local cx = view.width / 2
-    draw.rect(cx - 250, 14, 500, 66, ink)
-    draw.text(cx - 232, 42, game.top, 22, "ffd27a")
-    draw.text(cx + 20, 42, game.lives, 18, "ff8a80")
-    draw.text(cx + 130, 42, game.embers, 18, "ffb45e")
-    draw.text(cx - 232, 66, game.info, 15, white)
+    local top = 14 -- narrow screens have the game's own panels along the top
+    if view.width < 760 then top = 84 end
+    draw.rect(cx - 250, top, 500, 66, ink)
+    draw.text(cx - 232, top + 28, game.top, 22, "ffd27a")
+    draw.text(cx + 20, top + 28, game.lives, 18, "ff8a80")
+    draw.text(cx + 130, top + 28, game.embers, 18, "ffb45e")
+    draw.text(cx - 232, top + 52, game.info, 15, white)
 
     local target = view.target
     if not game.playing or not target or not target.Slot or target.distance > shared.REACH then return end
